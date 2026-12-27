@@ -898,7 +898,7 @@ async function recordNote(){
 }
 async function uploadVoice(d, note){
   if (d.tpl) nameFromFields(d);
-  const dt = new Date(note.t), folder = (Dbx.cfg().folder || '').replace(/\/+$/, '');
+  const dt = new Date(note.t), folder = dayDir(note.t);
   const path = `${folder}/${d.name.replace(/[\\/:*?"<>|]/g, '_')} - הערה קולית ${note.n} (${pad2(dt.getHours())}-${pad2(dt.getMinutes())}).${note.ext}`;
   const r = await Dbx.upload(path, new Blob([note.buf], {type:note.type}));
   note.dbx = r.path_display; await Store.put('docs', d); return r;
@@ -1048,6 +1048,7 @@ function doneScreen(d){
 /* ---------- save / share ---------- */
 const inArtifact = () => !!(window.claude && typeof window.claude.use === 'function');
 const fileName = d => `${d.name.replace(/[\\/:*?"<>|]/g, '_')} - חתום.pdf`;
+const dayDir = t => { const x = new Date(t || Date.now()); return `${(Dbx.cfg().folder || '').replace(/\/+$/, '')}/${pad2(x.getDate())}-${pad2(x.getMonth() + 1)}`; };
 function canShare(){ try{ return !inArtifact() && !!navigator.canShare && navigator.canShare({files:[new File([new Uint8Array(1)], 'a.pdf', {type:'application/pdf'})]}); }catch(e){ return false; } }
 async function saveAs(d){
   const n = await askText('שמירה בשם', d.name, {ok:'שמירה'}); if (!n) return;
@@ -1055,7 +1056,7 @@ async function saveAs(d){
   const p = $('#handoff p'); if (p) p.textContent = `${d.name} · ${d.signers.map(s => s.name).join(', ')}`;
   if (Dbx.connected()){
     try{
-      const to = `${(Dbx.cfg().folder || '').replace(/\/+$/, '')}/${fileName(d)}`;
+      const to = `${d.dbx && d.dbx.path ? d.dbx.path.replace(/\/[^/]*$/, '') : dayDir(d.completed)}/${fileName(d)}`;
       if (d.dbx && d.dbx.path && d.dbx.path !== to){ const r = await Dbx.rpc('files/move_v2', {from_path:d.dbx.path, to_path:to, autorename:true}); d.dbx = {path:r.metadata.path_display, at:Date.now()}; await Store.put('docs', d); }
       else if (!d.dbx) await dbxUploadDoc(d);
       const st = $('#handoff [role=status]'); if (st) st.innerHTML = `☁ נשמר בדרופבוקס: <span dir="ltr">${esc(d.dbx.path)}</span>`;
@@ -1109,7 +1110,7 @@ async function viewDoc(d){
 
 /* ---------- Dropbox (installed app only; the artifact sandbox blocks Dropbox's API) ---------- */
 const Dbx = {
-  cfg(){ const c0 = Store.get('kv', 'dbx'); if (c0 && c0.folder === '/מסמכים חתומים') c0.folder = '/חתימות'; return c0 || {id:'dbx', key:'oxmpuft7fiizxrs', refresh:'', access:'', exp:0, folder:'/חתימות', account:''}; },
+  cfg(){ const c0 = Store.get('kv', 'dbx'); if (c0 && (c0.folder === '/מסמכים חתומים' || c0.folder === '/חתימות')) c0.folder = '/מדידות'; return c0 || {id:'dbx', key:'oxmpuft7fiizxrs', refresh:'', access:'', exp:0, folder:'/מדידות', account:''}; },
   pendingDir(){ return '/חתימות/.ממתינים'; },
   available(){ return !inArtifact(); },
   connected(){ const c = this.cfg(); return this.available() && !!c.refresh; },
@@ -1167,8 +1168,8 @@ const Dbx = {
     if (!url) throw {code:'api', summary:'no_link'};
     const u = new URL(url); u.hostname = 'dl.dropboxusercontent.com'; u.searchParams.delete('dl'); return u.toString();
   },
-  async list(path){
-    let j = await this.rpc('files/list_folder', {path: path === '/' ? '' : path, recursive:false, limit:500}); const out = [...j.entries];
+  async list(path, recursive=false){
+    let j = await this.rpc('files/list_folder', {path: path === '/' ? '' : path, recursive, limit:500}); const out = [...j.entries];
     while (j.has_more && out.length < 3000){ j = await this.rpc('files/list_folder/continue', {cursor:j.cursor}); out.push(...j.entries); }
     return out;
   }
@@ -1194,7 +1195,7 @@ function renderDbxCard(){
     C.innerHTML = `<div style="flex:1;min-width:0"><div style="font-weight:500">לא מחובר</div><div class="hint">מסמכים חתומים יישמרו אוטומטית בתיקייה בדרופבוקס</div></div><button class="btn sm primary" id="dbx-conn">חיבור</button>`;
     $('#dbx-conn').onclick = () => { const k = Dbx.cfg().key; if (k) Dbx.connect(k); else dbxConnectDialog(); }; return;
   }
-  C.innerHTML = `<div style="flex:1;min-width:0"><div style="font-weight:500">מחובר${c.account ? ' · ' + esc(c.account) : ''}</div><div class="hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">שמירה אוטומטית אל <span dir="ltr">${esc(c.folder)}</span></div></div><button class="btn sm" id="dbx-folder">תיקייה</button><button class="btn sm" id="dbx-off" aria-label="ניתוק">ניתוק</button>`;
+  C.innerHTML = `<div style="flex:1;min-width:0"><div style="font-weight:500">מחובר${c.account ? ' · ' + esc(c.account) : ''}</div><div class="hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">שמירה אוטומטית אל <span dir="ltr">${esc(c.folder)}</span> · בתיקייה לפי תאריך</div></div><button class="btn sm" id="dbx-folder">תיקייה</button><button class="btn sm" id="dbx-off" aria-label="ניתוק">ניתוק</button>`;
   $('#dbx-folder').onclick = async () => { const p = await dbxBrowse({mode:'folder', start:c.folder}); if (p){ const cc = Dbx.cfg(); cc.folder = p; await Store.put('kv', cc); renderHome(); toast('המסמכים החתומים יישמרו ב-' + p); } };
   $('#dbx-off').onclick = async () => { if (await confirmBox('לנתק את דרופבוקס?', 'הקבצים בדרופבוקס לא יימחקו. מסמכים חדשים יישמרו רק במכשיר.', 'ניתוק')){ const cc = Dbx.cfg(); cc.refresh = cc.access = ''; cc.exp = 0; await Store.put('kv', cc); renderHome(); } };
 }
@@ -1246,8 +1247,7 @@ function dbxBrowse({mode='file', start=''}={}){
 }
 
 async function dbxUploadDoc(d){
-  const c = Dbx.cfg(); const folder = (c.folder || '').replace(/\/+$/, '');
-  const r = await Dbx.upload(`${folder}/${fileName(d)}`, new Blob([d.final], {type:'application/pdf'}));
+  const r = await Dbx.upload(`${dayDir(d.completed)}/${fileName(d)}`, new Blob([d.final], {type:'application/pdf'}));
   d.dbx = {path:r.path_display, at:Date.now()}; d.audit.push({t:Date.now(), a:'נשמר בדרופבוקס', who:'חותם'}); await Store.put('docs', d);
   for (const n of (d.voice || [])) if (!n.dbx){ try{ await uploadVoice(d, n); }catch(e){} }
   return d.dbx;
@@ -1266,7 +1266,7 @@ async function renderDbxList(){
   const c = Dbx.cfg(); L.innerHTML = '<div class="loading">טוען מדרופבוקס…</div>';
   try{
     const q = $('#q').value.trim();
-    let ents = (await Dbx.list(c.folder)).filter(e => e['.tag'] === 'file' && /\.pdf$/i.test(e.name));
+    let ents = (await Dbx.list(c.folder, true)).filter(e => e['.tag'] === 'file' && /חתום\.pdf$/i.test(e.name));
     if (tok !== dbxListToken) return;
     if (q) ents = ents.filter(e => e.name.includes(q));
     ents.sort((a, b) => (b.server_modified || '').localeCompare(a.server_modified || ''));
